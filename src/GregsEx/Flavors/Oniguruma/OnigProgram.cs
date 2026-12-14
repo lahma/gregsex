@@ -44,6 +44,37 @@ internal readonly record struct OnigStartBits(ulong Low, ulong High, bool NonAsc
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool CanStartWith(int c)
         => Empty || (c < 0 ? End : c < 128 ? ((c < 64 ? Low : High) & (1UL << c)) != 0 : NonAscii);
+
+    // When the searched ASCII units (members when !except, non-members when except) form one contiguous range [lo..hi]
+    // of two or more units, returns (lo << 8) | hi; otherwise 0. On .NET 8+, SearchValues<char>.LastIndexOfAny and
+    // LastIndexOfAnyExcept on a contiguous range route through SpanHelpers.LastIndexOfAnyInRange<char>, which allocates
+    // 96 bytes per call before Dynamic PGO (or permanently with tiered compilation disabled); searching the same range
+    // over ushort allocates nothing.
+    internal ushort ContiguousAsciiRange(bool except)
+    {
+        var loBits = except ? ~Low : Low;
+        var hiBits = except ? ~High : High;
+        var count = System.Numerics.BitOperations.PopCount(loBits) + System.Numerics.BitOperations.PopCount(hiBits);
+        if (count < 2)
+        {
+            return 0;
+        }
+
+        var lo = loBits != 0
+            ? System.Numerics.BitOperations.TrailingZeroCount(loBits)
+            : 64 + System.Numerics.BitOperations.TrailingZeroCount(hiBits);
+        var hi = lo + count - 1;
+        var expLo = lo >= 64 ? 0UL : hi >= 63 ? ~0UL << lo : ((1UL << (hi - lo + 1)) - 1) << lo;
+        var expHi = 0UL;
+        if (hi >= 64)
+        {
+            var hLo = lo > 64 ? lo - 64 : 0;
+            var hCount = hi - (64 + hLo) + 1;
+            expHi = hCount == 64 ? ~0UL : ((1UL << hCount) - 1) << hLo;
+        }
+
+        return loBits == expLo && hiBits == expHi ? (ushort)((lo << 8) | hi) : (ushort)0;
+    }
 }
 
 internal enum OnigStartAnchor : byte { None, BufferStart, SearchStart, LineStart }
@@ -61,6 +92,7 @@ internal sealed class OnigProgram
     // unit, those it does not (true), so a greedy run gives units back to where the follow can start in one search.
     internal SearchValues<char>?[] BitsBack { get; init; } = [];
     internal bool[] BitsBackExcept { get; init; } = [];
+    internal ushort[] BitsBackRange { get; init; } = [];
     // Including group zero.
     internal required int GroupCount { get; init; }
     internal required int LoopCount { get; init; }
@@ -85,12 +117,16 @@ internal sealed class OnigProgram
     // RequiredUnits, or IndexOfAnyExcept over the ASCII units outside a set that also admits non-ASCII units.
     internal SearchValues<char>? RequiredUnits { get; init; }
     internal SearchValues<char>? NotRequiredAscii { get; init; }
+    internal ushort RequiredRange { get; init; }
     internal bool HasRequired => Required is not null || RequiredUnits is not null || NotRequiredAscii is not null;
     internal required int MinLength { get; init; }
     // Whether \G occurs: a result then depends on the search start, not only on the match position.
     internal bool UsesSearchStart { get; init; }
     // Whether \K occurs: a match may then report a start other than the one it was attempted at, even an earlier one.
     internal bool UsesKeep { get; init; }
+    internal bool UsesBehind { get; init; }
+    internal int ExactLiteralLength { get; init; }
+    internal byte ExactLiteralGroups { get; init; }
     // The pc of an unbounded greedy or possessive run every match starts with (after SaveOpen), or -1. When an
     // attempt at s fails after that run reached e, every start in (s, e] fails too: its run reaches the same e and
     // tries a subset of the same continuations, so the search resumes after e (as Oniguruma does).

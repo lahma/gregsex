@@ -281,6 +281,14 @@ internal sealed class OnigMatcher
     // have done (LastWork after each), so the budget stays that of the whole search. memo is the MemoStarted of the
     // search's last attempt, if it still equals MemoVersion: the failure memo is then still that search's, and this
     // attempt goes on with it.
+    internal void EnsureRegisters(int count)
+    {
+        if (_regs.Length < count)
+        {
+            _regs = new int[count];
+        }
+    }
+
     [MethodImpl(FullOpts)]
     internal RegexSearchStatus MatchAt(OnigProgram program, ReadOnlySpan<char> input, int pos, int searchStart, Span<int> captures, long work, int memo)
     {
@@ -322,6 +330,19 @@ internal sealed class OnigMatcher
         {
             return fromEnd ? input.LastIndexOf(required, StringComparison.Ordinal) : input.IndexOf(required, StringComparison.Ordinal);
         }
+
+#if NET8_0_OR_GREATER
+        var range = program.RequiredRange;
+        if (range != 0)
+        {
+            var span = System.Runtime.InteropServices.MemoryMarshal.Cast<char, ushort>(input);
+            var lo = (ushort)(range >> 8);
+            var hi = (ushort)(range & 0xFF);
+            return program.RequiredUnits is not null
+                ? (fromEnd ? span.LastIndexOfAnyInRange(lo, hi) : span.IndexOfAnyInRange(lo, hi))
+                : (fromEnd ? span.LastIndexOfAnyExceptInRange(lo, hi) : span.IndexOfAnyExceptInRange(lo, hi));
+        }
+#endif
 
         if (program.RequiredUnits is { } units)
         {
@@ -703,15 +724,28 @@ internal sealed class OnigMatcher
         var stack = _stack;
         var groups = program.GroupCount;
         var openBase = program.OpenBase;
-        // Only ends mark participation: starts and open starts are written before they are read, so clearing both is
-        // one vectorized fill.
-        regs.AsSpan(2, 2 * groups - 2).Fill(-1);
+        var capsCleared = groups <= 1;
 
-        regs[program.KeepRegister] = -1;
+        if (program.UsesKeep)
+        {
+            regs[program.KeepRegister] = -1;
+        }
 
-        regs[program.DepthRegister] = 0;
-        regs[program.BankRegister] = program.FirstBank;
-        regs[program.LimitRegister] = input.Length;
+        if (program.UsesCalls)
+        {
+            regs[program.DepthRegister] = 0;
+        }
+
+        if (program.LoopCount > 0 || program.UsesCalls)
+        {
+            regs[program.BankRegister] = program.FirstBank;
+        }
+
+        if (program.UsesBehind)
+        {
+            regs[program.LimitRegister] = input.Length;
+        }
+
         // What consuming instructions see: the input, or its part before the position of an enclosing look-behind
         // (Oniguruma's right range). Anchors and boundaries always see the whole input.
         var text = input;
@@ -726,7 +760,7 @@ internal sealed class OnigMatcher
         var slots = program.MemoSlots;
         var memo = _memoOn ? _memo : null;
         var stride = input.Length + 1;
-        var memoAt = slots is null ? long.MaxValue : Math.Max(MemoAfter, ((long)program.MemoSlotCount * stride) >> MemoBitsPerWorkShift);
+        var memoAt = -1L;
 
         while (true)
         {
@@ -1028,6 +1062,12 @@ internal sealed class OnigMatcher
                 case Op.SaveClose:
                     {
                         var g = code[pc + 1];
+                        if (!capsCleared)
+                        {
+                            regs.AsSpan(2, 2 * groups - 2).Fill(-1);
+                            capsCleared = true;
+                        }
+
                         Set(ref regs, 2 * g, regs[openBase + g], sp, ref up);
                         Set(ref regs, 2 * g + 1, pos, sp, ref up);
                         pc += 2;
@@ -1125,6 +1165,12 @@ internal sealed class OnigMatcher
                         Set(ref regs, bank + 2 * code[pc + 1] + 1, pos, sp, ref up);
                         if (code[pc + 3] >= 0)
                         {
+                            if (!capsCleared)
+                            {
+                                regs.AsSpan(2, 2 * groups - 2).Fill(-1);
+                                capsCleared = true;
+                            }
+
                             // Snapshot the captures the body may change, for the empty-iteration check.
                             var snapshot = bank + 2 * program.LoopCount + code[pc + 2];
                             var loopGroups = program.LoopGroups[code[pc + 3]];
@@ -1315,6 +1361,12 @@ internal sealed class OnigMatcher
                     goto Fail;
                 case Op.Backref:
                     {
+                        if (!capsCleared)
+                        {
+                            regs.AsSpan(2, 2 * groups - 2).Fill(-1);
+                            capsCleared = true;
+                        }
+
                         var ignoreCase = code[pc + 1] != 0;
                         var count = code[pc + 2];
                         var matched = -1;
@@ -1346,6 +1398,12 @@ internal sealed class OnigMatcher
                     }
                 case Op.CondRef:
                     {
+                        if (!capsCleared)
+                        {
+                            regs.AsSpan(2, 2 * groups - 2).Fill(-1);
+                            capsCleared = true;
+                        }
+
                         var count = code[pc + 2];
                         var any = false;
                         for (var i = 0; i < count; i++)
@@ -1390,15 +1448,29 @@ internal sealed class OnigMatcher
                             }
                         }
 
-                        var keep = regs[program.KeepRegister];
+                        var keep = program.UsesKeep ? regs[program.KeepRegister] : -1;
                         // \K inside a look-ahead may lie past the end: Oniguruma clamps it.
                         captures[0] = keep >= 0 ? Math.Min(keep, pos) : start;
                         captures[1] = pos;
-                        for (var g = 1; g < groups && 2 * g + 1 < captures.Length; g++)
+                        if (groups > 1)
                         {
-                            var gEnd = regs[2 * g + 1];
-                            captures[2 * g] = gEnd < 0 ? -1 : regs[2 * g];
-                            captures[2 * g + 1] = gEnd;
+                            if (!capsCleared)
+                            {
+                                var clearSlots = (Math.Min(2 * groups, captures.Length) - 2) & ~1;
+                                if (clearSlots > 0)
+                                {
+                                    captures.Slice(2, clearSlots).Fill(-1);
+                                }
+                            }
+                            else
+                            {
+                                for (var g = 1; g < groups && 2 * g + 1 < captures.Length; g++)
+                                {
+                                    var gEnd = regs[2 * g + 1];
+                                    captures[2 * g] = gEnd < 0 ? -1 : regs[2 * g];
+                                    captures[2 * g + 1] = gEnd;
+                                }
+                            }
                         }
                         _work += work;
                         return RegexSearchStatus.Match;
@@ -1441,19 +1513,26 @@ internal sealed class OnigMatcher
                     room = _stopAt - _work;
                 }
 
-                if (memo is null && _work + work > memoAt)
+                if (memo is null && slots is not null && _work + work > MemoAfter)
                 {
-                    memo = StartMemo(program, input.Length);
-                    if (memo is null)
+                    if (memoAt < 0)
                     {
-                        slots = null;
-                        memoAt = long.MaxValue;
+                        memoAt = Math.Max(MemoAfter, ((long)program.MemoSlotCount * stride) >> MemoBitsPerWorkShift);
+                    }
+
+                    if (_work + work > memoAt)
+                    {
+                        memo = StartMemo(program, input.Length);
+                        if (memo is null)
+                        {
+                            slots = null;
+                        }
                     }
                 }
 
                 sp -= FrameWidth;
                 Restore(regs, ref up, stack[sp + 4]);
-                if (regs[program.LimitRegister] != end)
+                if (program.UsesBehind && regs[program.LimitRegister] != end)
                 {
                     end = regs[program.LimitRegister];
                     text = input[..end];
@@ -1597,6 +1676,18 @@ internal sealed class OnigMatcher
         }
 
         var window = text[minPos..pos];
+#if NET8_0_OR_GREATER
+        var range = program.BitsBackRange[follow];
+        if (range != 0)
+        {
+            var span = System.Runtime.InteropServices.MemoryMarshal.Cast<char, ushort>(window);
+            var lo = (ushort)(range >> 8);
+            var hi = (ushort)(range & 0xFF);
+            return minPos + (program.BitsBackExcept[follow]
+                ? span.LastIndexOfAnyExceptInRange(lo, hi)
+                : span.LastIndexOfAnyInRange(lo, hi));
+        }
+#endif
         var values = program.BitsBack[follow]!;
         return minPos + (program.BitsBackExcept[follow] ? window.LastIndexOfAnyExcept(values) : window.LastIndexOfAny(values));
     }
