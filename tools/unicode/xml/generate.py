@@ -1,4 +1,4 @@
-"""Fixed-input offline XML16/17 generator; no runtime Unicode APIs or CLI parser."""
+"""Fixed-input offline XML16/17/18 generator; no runtime Unicode APIs or CLI parser."""
 from pathlib import Path
 import hashlib, json, re
 ROOT = Path(__file__).resolve().parents[3]
@@ -138,4 +138,4 @@ def generate(version, directory):
     write(directory/'outputs.json',json.dumps(metadata,indent=2)+'\n')
     print(json.dumps({'data_id':metadata['data_id'],**metadata['counts']}))
 if __name__=='__main__':
-    for version,directory in [(16,HERE),(17,HERE/'17.0.0')]: generate(version,directory)
+    for version,directory in [(16,HERE),(17,HERE/'17.0.0'),(18,HERE/'18.0.0')]: generate(version,directory)

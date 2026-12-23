@@ -124,4 +124,4 @@ def audit(version,directory):
     result={'data_id':f'Unicode-{version}.0.0+XML-1.0-Fifth-Edition','scalars_examined':sum(legal),'algorithmic_ranges':ranges,'categories':len(expected_names),'blocks':len(expected_blocks),'case_rows':len(rows),'expansions':len(expansions),'relation_participants':len(related),'static_image_bytes':image,'literal_bytes':literals,'outcome':'passed'}
     print(json.dumps(result,sort_keys=True))
 if __name__=='__main__':
-    for version,directory in [(16,HERE),(17,HERE/'17.0.0')]: audit(version,directory)
+    for version,directory in [(16,HERE),(17,HERE/'17.0.0'),(18,HERE/'18.0.0')]: audit(version,directory)

@@ -1,4 +1,4 @@
-"""Independent fixed-input audits of both emitted C# datasets against originals.
+"""Independent fixed-input audits of every emitted C# dataset against originals.
 Does not import the generator. Source sets are enumerated independently; no host
 Unicode APIs or .NET/runtime categories enter expected membership.
 """
@@ -177,4 +177,4 @@ def audit(version,folder):
  print(json.dumps({'data_id':f'Unicode-{version}.0.0+Emoji-{version}.0','audit':'passed','properties':len(directory),'binary':len(binary),'script_values':len(scripts),'string_properties':{n:len(s) for n,s in sorted(source_strings.items())},'unicode_fold':len(fold),'legacy_uppercase':len(legacy),'static_image_bytes':image,'literal_bytes':literal_bytes,'generated_sha256':hashlib.sha256(text.encode()).hexdigest()},sort_keys=True))
 
 if __name__=='__main__':
- for version,folder in [(16,ROOT),(17,ROOT/'17.0.0')]:audit(version,folder)
+ for version,folder in [(16,ROOT),(17,ROOT/'17.0.0'),(18,ROOT/'18.0.0')]:audit(version,folder)

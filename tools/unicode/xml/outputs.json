@@ -1,7 +1,7 @@
 {
   "format": "xml-unicode-generation-1",
   "data_id": "Unicode-16.0.0+XML-1.0-Fifth-Edition",
-  "generator_sha256": "6b50c73d73aeb65ee70418630b79880b70dd9191bae128df4af762add0e51d3e",
+  "generator_sha256": "d4663f260dfd7e17e29fc3170e8dcf82048e0cf67ab6af93ab410536090d6daa",
   "inputs_manifest_sha256": "8f747d52a8ecdc3b5613be6bd79de85c7053e88b130d7d1e22eba6ca6d2701a3",
   "counts": {
     "categories": 36,
